@@ -1,0 +1,87 @@
+# Turntable for iPod nano
+
+A pixel-art record player for the **iPod nano 2nd generation** running [Rockbox](https://www.rockbox.org).
+It plays your own songs like a vinyl record, and the click wheel scratches it.
+
+<p align="center">
+  <img src="media/intro.gif" width="528" alt="The record comes out of its sleeve, gets brushed, and the needle drops">
+</p>
+
+## What it does
+
+- **Your songs, on vinyl.** It plays the current playlist, or every song in your music folders, decoded on the iPod itself. Each song plays to the end.
+- **Real scratching.** The record follows your thumb on the wheel, forwards and backwards. Rest your thumb and the record stops, like a hand on the vinyl. Lift it and the motor brings the speed back.
+- **33 and 45 RPM.**
+- **Random order.** Songs come in a shuffled order, and each song plays once before any repeats.
+- **Animated deck.** The record slides out of its sleeve, gets dusted with a brush, and the tonearm drops. Changing songs swaps the record. Song titles are typed onto masking tape (Hebrew and English both read the right way).
+
+<p align="center">
+  <img src="media/change.gif" width="264" alt="Changing the record">
+  <img src="media/speed.gif" width="264" alt="Switching between 33 and 45">
+</p>
+
+## Controls
+
+| Button | Action |
+|---|---|
+| Click wheel | Scratch (the record follows your thumb) |
+| Center | Start / stop the motor |
+| Play | Switch 33 / 45 |
+| Forward / Back | Next / previous song |
+| Menu | Lift the needle and put the record away. Press twice to quit at once |
+
+## Install
+
+You need an iPod nano 2G that already runs Rockbox. See the [Rockbox manual](https://www.rockbox.org/manual.shtml) for that part.
+
+1. Download `turntable.rock` from [Releases](../../releases).
+2. Copy it to `/.rockbox/rocks/apps/` on the iPod.
+3. Optional: copy the three `turntable_beat*.raw` files from [`beats/`](beats) to `/.rockbox/`. They play when the iPod has no songs.
+4. On the iPod: **Plugins → Applications → turntable**.
+
+> The plugin must come from the same Rockbox version as the firmware on your iPod. If it won't open, build it from source against your Rockbox version (below), or install the Rockbox build listed in the release notes.
+
+## Build from source
+
+1. Set up the Rockbox build environment and get the source ([guide](https://www.rockbox.org/wiki/HowToCompile)).
+2. Copy everything in [`plugin/`](plugin) into `apps/plugins/` of the Rockbox tree.
+3. Add `turntable.c` to `apps/plugins/SOURCES` and `turntable,apps` to `apps/plugins/CATEGORIES`.
+4. Configure for `ipodnano2g` and run `make`. The result is `apps/plugins/turntable.rock`.
+
+It also runs in the Rockbox simulator. There the up and down arrows scratch, left and right change songs, Enter starts and stops, and Space switches 33/45.
+
+### Graphics
+
+The art is drawn in code with Node.js. [`art/scene.js`](art/scene.js) is the deck, and `intro.js`, `outro.js`, `change.js`, `speed.js` and `title.js` are the animations. To change it, edit the scripts, then run:
+
+```sh
+cd art
+node export_c.js      # plugin/turntable_gfx.h
+node export_anim.js   # plugin/turntable_anim.h, plugin/turntable_song.h
+```
+
+### Checks on a PC
+
+[`tools/`](tools) has small C programs that run the plugin's logic on a computer. `wheel_check` scratches a song with a scripted thumb and writes a WAV, `shuffle_check` tests the random order, and `title_check` prints titles as ASCII.
+
+```sh
+gcc -O2 -I../plugin -o wheel_check wheel_check.c -lm
+```
+
+## How the scratch works
+
+- The wheel's absolute position (96 steps per turn) is read every 6 ms. The record is pulled toward your thumb at a speed that follows the hand.
+- The song is resampled at that speed with cubic interpolation. A soft low-pass cuts harshness when it runs fast, and the volume fades as the record slows to a stop.
+- The motor has torque: it brings the record back up to speed in about a quarter of a second.
+
+Open-source DJ software ([xwax](https://xwax.org), [Mixxx](https://mixxx.org)) was studied for the approach. No code was copied from them.
+
+## Tested on
+
+An iPod nano 2G with Rockbox, and the Rockbox simulator on Windows. Other iPods are not supported: the graphics are drawn for the nano's 176×132 color screen.
+
+## License
+
+[GPL-2.0-or-later](LICENSE), the same as Rockbox. The pixel helpers in [`art/lib/codixel`](art/lib/codixel) are MIT licensed ([license](art/lib/codixel/LICENSE)). The demo beats were synthesized for this project and are free to use.
+
+Not affiliated with Apple. iPod is a trademark of Apple Inc.

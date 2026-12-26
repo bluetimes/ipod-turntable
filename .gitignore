@@ -1,0 +1,8 @@
+build/
+*.rock
+*.elf
+*.o
+*.wav
+node_modules/
+.DS_Store
+Thumbs.db

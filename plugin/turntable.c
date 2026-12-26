@@ -1,0 +1,495 @@
+/***************************************************************************
+ * turntable — a pixel-art record player for Rockbox (iPod nano 2G).
+ *
+ * Plays the user's songs (the current playlist, or the music folders) like a
+ * record, through scratch_engine.h; turntable_decode.h decodes them on the
+ * codec thread. With no songs it plays /.rockbox/turntable_beat*.raw loops. Opens with the record coming out of its
+ * sleeve, a brush and the needle drop; menu lifts the needle and puts the
+ * record back (turntable_compose.h draws those frames from parts).
+ *
+ *   wheel        scratch (the record follows your thumb)
+ *   select       start / stop the motor
+ *   play         33 / 45
+ *   fwd / back   next / previous song (the record is swapped)
+ *   menu         lift the needle, sleeve the record, quit (twice: at once)
+ *
+ * License: GPL-2.0-or-later (same as Rockbox).
+ ****************************************************************************/
+#include "plugin.h"
+#include "fixedpoint.h"
+#include "scratch_engine.h"
+
+#define SR       44100
+#define CHUNK    256                  /* frames per mixer callback: ~6 ms */
+#define CLICK    1100                 /* sim: frames one wheel event moves the record */
+#define WHEEL_STEP 280                /* iPod: frames one of the 96 wheel steps moves it */
+/* stand-in songs until real songs are decoded: file, title on the tape */
+static const struct { const char *file, *title; } songs[] = {
+    { ROCKBOX_DIR "/turntable_beat.raw",  "TEST BEAT" },
+    { ROCKBOX_DIR "/turntable_beat2.raw", "LATE NIGHT LO-FI" },
+    { ROCKBOX_DIR "/turntable_beat3.raw", "SUMMER DEMBOW" },
+};
+#define N_SONGS ((int)(sizeof songs / sizeof songs[0]))
+
+#include "turntable_decode.h"
+
+static struct scratch S;
+static int16_t mono[CHUNK];
+static int16_t out_buf[2][CHUNK * 2];
+static int out_idx;
+
+/* main thread -> mixer interrupt: plain 32-bit values, read once per callback */
+static volatile int32_t pend_clicks;  /* wheel clicks not yet applied */
+static volatile int32_t pend_gap;     /* samples between the last two clicks */
+static volatile int32_t want_touch;   /* 1 = hand on the record */
+static volatile int32_t want_motor;   /* Q16 */
+static volatile int32_t now_vel;      /* for the screen */
+static volatile int32_t now_frame;
+static volatile int32_t snap_vel;     /* needle drop: platter already at speed */
+static volatile int32_t needle_up;    /* 1 = silence, the engine is left alone */
+#ifdef HAVE_WHEEL_POSITION
+static struct se_wheel wh;           /* the thumb on the wheel, read in get_more */
+#endif
+
+static void get_more(const void **start, size_t *size)
+{
+    if (needle_up) {
+#ifdef HAVE_WHEEL_POSITION
+        se_wheel_init(&wh);
+#endif
+        rb->memset(out_buf[out_idx], 0, sizeof(out_buf[0]));
+        *start = out_buf[out_idx];
+        out_idx ^= 1;
+        *size = sizeof(out_buf[0]);
+        return;
+    }
+#ifdef HAVE_WHEEL_POSITION
+    /* the wheel's exact position, every 6 ms: all 96 steps, and a thumb that
+       rests holds the record */
+    se_wheel(&S, &wh, rb->wheel_status(), WHEEL_STEP, CHUNK);
+#else
+    int32_t c = pend_clicks;
+    pend_clicks -= c;
+    if (want_touch) {
+        if (c) se_move(&S, c * CLICK, pend_gap);
+        else se_grab(&S);
+    } else {
+        se_release(&S);
+    }
+#endif
+    if (snap_vel) { S.vel = snap_vel; snap_vel = 0; }
+    if (!S.loop) S.avail = dec_frames;
+    S.motor = want_motor;
+    se_render(&S, mono, CHUNK);
+    int16_t *o = out_buf[out_idx];
+    out_idx ^= 1;
+    for (int i = 0; i < CHUNK; i++)
+        o[i * 2] = o[i * 2 + 1] = mono[i];
+    now_vel = S.vel;
+    now_frame = (int32_t)(S.pos >> 16);
+    *start = o;
+    *size = sizeof(out_buf[0]);
+}
+
+static const struct mixer_play_cbs cbs = { .get_more = get_more };
+
+#define TT_MEMCPY rb->memcpy
+#include "turntable_compose.h"
+#ifndef ABS
+#define ABS(v) ((v) < 0 ? -(v) : (v))
+#endif
+
+static fb_data screen[GFX_W * GFX_H];   /* what is on the LCD */
+#define REC_X 7
+#define REC_Y 9
+#define REC_WH 116
+
+/* record angle follows the audio: 33 rpm = one turn per 1.8 s of song */
+static uint32_t rec_ang;                /* Q16 of a turn, wraps */
+static int32_t last_frame;
+static int knob_shown = -1;
+
+#define FPS 25
+#define LOAD_FRAMES 60       /* cleaning time; later: how long the song takes to load */
+#define TAPE_T  (HZ * 6 / 10)   /* the blank tape is laid down right to left */
+
+static void *abuf;              /* the whole audio buffer (turntable_decode.h splits it) */
+static size_t abuf_size;
+static bool user;               /* the user's songs (else the stand-in beats) */
+static int song;                /* the song on the platter */
+static int song_next;           /* the song being loaded */
+static int load_dir = 1, load_tries;
+static bool load_ready;
+static int32_t beat_frames;
+static long song_t0;
+static uint32_t title_cp[64];
+static int title_n;
+static long reveal_t0, type_t0;
+static int tape_key = -1;
+
+static void set_song(int i)
+{
+    song = i;
+    title_n = tt_utf8(user ? dec_title : songs[i].title, title_cp, 64);
+    tt_lab = label565[i % LABEL_N];
+}
+
+static int n_songs(void) { return user ? n_user : N_SONGS; }
+
+/* start loading song i: the user's songs decode in the background, a beat is read at once */
+static bool load_song(int i)
+{
+    if (user) {
+        static char path[MAX_PATH];
+        return dec_path(i, path) && dec_start(path);
+    }
+    int fd = rb->open(songs[i].file, O_RDONLY);
+    if (fd < 0) return false;
+    ssize_t got = rb->read(fd, pcm, (size_t)pcm_cap * 2);
+    rb->close(fd);
+    if (got < SR * 2) return false;
+    beat_frames = (int32_t)(got / 2);
+    return true;
+}
+
+/* try song_next, then the ones after it; no user song plays: the beats */
+static void try_load(void)
+{
+    for (;;) {
+        while (load_tries < n_songs()) {
+            if (load_song(song_next)) { load_ready = !user; return; }
+            load_tries++;
+            song_next = (song_next + load_dir + n_songs()) % n_songs();
+        }
+        if (!user) break;
+        user = false;                                /* nothing of the user's plays */
+        song_next = 0; load_tries = 0; load_dir = 1;
+    }
+    rb->memset(pcm, 0, SR * 4);                      /* nothing at all: a silent record */
+    beat_frames = SR * 2;
+    load_ready = true;
+}
+
+static void load_begin(int i, int dir)
+{
+    song_next = i; load_dir = dir; load_tries = 0; load_ready = false;
+    try_load();
+}
+
+/* true once there is enough song to drop the needle (a second, or all of a short one) */
+static bool load_poll(void)
+{
+    if (load_ready) return true;
+    if (dec_frames >= SR || (!dec_running && dec_frames >= SR / 2)) return load_ready = true;
+    if (!dec_running) {                              /* this one would not decode */
+        load_tries++;
+        song_next = (song_next + load_dir + n_songs()) % n_songs();
+        try_load();
+    }
+    return load_ready;
+}
+
+/* the needle touches the loaded song */
+static void needle_down(void)
+{
+    if (user) {
+        se_init(&S, pcm, pcm_cap);
+        S.loop = false;
+        S.avail = dec_frames;
+    } else {
+        se_init(&S, pcm, beat_frames);
+    }
+    S.vel = 0;
+    now_frame = 0;
+    last_frame = 0;
+    set_song(song_next);
+    snap_vel = want_motor;
+    song_t0 = *rb->current_tick;
+    needle_up = 0;
+}
+
+/* the knob as it is now, into a composed frame */
+static void put_knob(void)
+{
+    if (knob_shown < 0) return;
+    for (int y = 0; y < KNOB_H; y++)
+        for (int x = 0; x < KNOB_W; x++)
+            screen[(KNOB_Y + y) * GFX_W + KNOB_X + x] = knob_px[knob_shown][y * KNOB_W + x];
+}
+
+static void show_full(void)
+{
+    rb->lcd_bitmap(screen, 0, 0, GFX_W, GFX_H);
+    rb->lcd_update();
+}
+
+static void stop_all(void)
+{
+    rb->mixer_channel_stop(PCM_MIXER_CHAN_PLAYBACK);
+#ifdef HAVE_WHEEL_POSITION
+    rb->wheel_send_events(true);                 /* give the wheel back to Rockbox */
+#endif
+    dec_stop();
+#ifdef HAVE_ADJUSTABLE_CPU_FREQ
+    rb->cpu_boost(false);
+#endif
+}
+
+static uint32_t intro_spin_at(int f)
+{
+    if (f < SPIN_N) return intro_spin[f];
+    return intro_spin[SPIN_N - 1] + (uint32_t)(((int64_t)(f - SPIN_N + 1) * REV24_Q8 + 128) >> 8);
+}
+
+/* opening: sleeve, record out, brush while loading, needle drop.
+   Returns false if menu was pressed (quit at once). */
+static bool play_intro(void)
+{
+    const int clean1 = INTRO_CLEAN + LOAD_FRAMES;
+    const int touch = clean1 + INTRO_TOUCH_AFTER_CLEAN, last = clean1 + INTRO_POST_N - 1;
+    static uint8_t dust[N_SPECK];
+    long t0 = *rb->current_tick;
+    int shown = -1;
+    bool started = false;
+    while (shown < last) {
+        long btn = rb->button_get_w_tmo(1);
+        if ((btn & ~BUTTON_REPEAT) == BUTTON_MENU) return false;
+        int f = (int)((*rb->current_tick - t0) * FPS / HZ);
+        if (f > last) f = last;
+        if (f == shown) continue;
+        shown = f;
+        const struct anim_f *F = f <= INTRO_CLEAN ? &intro_pre[f]
+                               : f < clean1 ? &intro_pre[INTRO_CLEAN] : &intro_post[f - clean1];
+        uint32_t spin = intro_spin_at(f);
+        tt_intro_dust(dust, f, INTRO_CLEAN, LOAD_FRAMES, clean1 + INTRO_BRUSH_OUT_AFTER_CLEAN,
+                      spin, intro_spin_at(INTRO_CLEAN));
+        tt_compose(screen, F, spin, dust);
+        tt_dim(screen, F->dim);
+        show_full();
+        if (f >= touch && !started) {          /* the needle touches: the song starts */
+            started = true;
+            want_motor = SE_ONE;
+        }
+        if (started && needle_up && load_poll()) needle_down();
+        rec_ang = (spin + 128) >> 8;
+    }
+    return true;
+}
+
+/* closing: needle up, arm home, record winds down and goes back in the sleeve */
+static void play_outro(void)
+{
+    uint32_t a0 = rec_ang << 8;
+    long t0 = *rb->current_tick;
+    int shown = -1;
+    rb->mixer_channel_stop(PCM_MIXER_CHAN_PLAYBACK);   /* the needle leaves the groove */
+    while (shown < OUTRO_N - 1) {
+        long btn = rb->button_get_w_tmo(1);
+        if ((btn & ~BUTTON_REPEAT) == BUTTON_MENU && shown > 2) return;
+        int f = (int)((*rb->current_tick - t0) * FPS / HZ);
+        if (f > OUTRO_N - 1) f = OUTRO_N - 1;
+        if (f == shown) continue;
+        shown = f;
+        tt_compose(screen, &outro_f[f], a0 + outro_spin[f], NULL);
+        put_knob();                                    /* the knob stays where it is */
+        tt_dim(screen, outro_f[f].dim);
+        show_full();
+    }
+}
+
+/* play screen: the tape (laid down, then the title typed) when something changed */
+static void tape_update(long now)
+{
+    int edge = TAPE_BX;
+    if (now - reveal_t0 < TAPE_T)
+        edge = TAPE_BX + TAPE_BW - (int)(TAPE_BW * (now - reveal_t0) / TAPE_T);
+    int shown = 0, scroll = 0;
+    if (now >= type_t0) tt_type_at(title_cp, title_n, (int)((now - type_t0) * FPS / HZ), &shown, &scroll);
+    int key = (edge * 128 + shown) * 1024 + scroll;
+    if (key == tape_key) return;
+    tape_key = key;
+    tt_tape(screen, edge, title_cp, title_n, shown, scroll);
+    rb->lcd_bitmap_part(screen, TAPE_BX, TAPE_BY, STRIDE(SCREEN_MAIN, GFX_W, GFX_H),
+                        TAPE_BX, TAPE_BY, TAPE_BW, TAPE_BH);
+    rb->lcd_update_rect(TAPE_BX, TAPE_BY, TAPE_BW, TAPE_BH);
+}
+
+/* the play screen from the stored background, record at its angle */
+static void show_play_screen(void)
+{
+    rb->memcpy(screen, gfx_bg, sizeof(screen));
+    tt_tape(screen, TAPE_BX + TAPE_BW, title_cp, 0, 0, 0);       /* no tape yet */
+    tt_draw_record(screen, (uint16_t)rec_ang);
+    put_knob();
+    show_full();
+    tape_key = -1;
+}
+
+/* fwd / back: needle up, the record slides out, the next one in, needle down.
+   The next song loads while the needle is up. Returns false on menu (quit). */
+static bool play_change(int dir)
+{
+    if (n_songs() < 2) return true;
+    int to = (song + dir + n_songs()) % n_songs();
+    needle_up = 1;
+    want_touch = 0;
+    const uint16_t *lab0 = label565[song % LABEL_N], *lab1 = label565[to % LABEL_N];
+    uint32_t spin0 = rec_ang << 8;
+    long t0 = *rb->current_tick;
+    int shown = -1;
+    bool loading = false, ready = false;
+    while (shown < CHANGE_N - 1) {
+        long btn = rb->button_get_w_tmo(1);
+        if ((btn & ~BUTTON_REPEAT) == BUTTON_MENU) return false;
+        long now = *rb->current_tick;
+        int f = (int)((now - t0) * FPS / HZ);
+        if (!loading && f >= CHANGE_LIFT_END) { loading = true; load_begin(to, dir); }
+        if (loading && !ready) ready = load_poll();
+        if (!ready && f > CHANGE_DROP) {            /* wait with the record landed, needle up */
+            t0 += (long)(f - CHANGE_DROP) * HZ / FPS;
+            f = CHANGE_DROP;
+        }
+        if (f > CHANGE_N - 1) f = CHANGE_N - 1;
+        if (f == shown) continue;
+        shown = f;
+        uint32_t spin = spin0 + (uint32_t)(((int64_t)f * REV24_Q8 + 128) >> 8);
+        tt_compose_change(screen, &change_f[f], dir, spin, lab0, lab1);
+        tt_tape(screen, TAPE_BX, title_cp, title_n, tt_wipe_at(title_n, f), 0);
+        put_knob();
+        tt_dim(screen, change_f[f].dim);
+        show_full();
+        rec_ang = (spin + 128) >> 8;
+    }
+    needle_down();
+    show_play_screen();
+    reveal_t0 = *rb->current_tick - TAPE_T;
+    type_t0 = *rb->current_tick;
+    tape_update(type_t0);
+    return true;
+}
+
+static int16_t knob_from_to(int16_t from, int16_t to, long t, long dur)
+{
+    /* 4/6 of the time to cross with a small overshoot, then settle */
+    if (t >= dur) return to;
+    int32_t u = (int32_t)(t * 1000 / dur);               /* 0..1000 */
+    int32_t e;
+    if (u < 700) { int32_t q = u * 1000 / 700; e = q < 500 ? 2 * q * q / 1000 : 1000 - 2 * (1000 - q) * (1000 - q) / 1000; e = e * 108 / 100; }
+    else { int32_t q = (u - 700) * 1000 / 300; int32_t s = q < 500 ? 2 * q * q / 1000 : 1000 - 2 * (1000 - q) * (1000 - q) / 1000; e = 1080 - 80 * s / 1000; }
+    return (int16_t)(from + (to - from) * e / 1000);
+}
+
+static void draw(bool rpm45, int16_t knob)
+{
+    /* how far the record moved since the last frame, across the loop seam too */
+    int32_t f = now_frame, d = f - last_frame;
+    if (d > S.len / 2) d -= S.len;
+    if (d < -S.len / 2) d += S.len;
+    last_frame = f;
+    /* at 45 the label turns a bit more than the sound (approved look: 2x) */
+    int64_t step = (int64_t)d * 65536 * 10 / (SR * 18);
+    if (rpm45) step = step * 200 / 135;
+    rec_ang += (uint32_t)step;
+    tt_draw_record(screen, (uint16_t)rec_ang);
+    rb->lcd_bitmap_part(screen, REC_X, REC_Y, STRIDE(SCREEN_MAIN, GFX_W, GFX_H), REC_X, REC_Y, REC_WH, REC_WH);
+    rb->lcd_update_rect(REC_X, REC_Y, REC_WH, REC_WH);
+    /* knob: nearest stored frame */
+    int best = 0;
+    for (int i = 1; i < KNOB_N; i++)
+        if (ABS(knob_k[i] - knob) < ABS(knob_k[best] - knob)) best = i;
+    if (best != knob_shown) {
+        knob_shown = best;
+        rb->lcd_bitmap((const fb_data *)knob_px[best], KNOB_X, KNOB_Y, KNOB_W, KNOB_H);
+        rb->lcd_update_rect(KNOB_X, KNOB_Y, KNOB_W, KNOB_H);
+    }
+}
+
+enum plugin_status plugin_start(const void *parameter)
+{
+    (void)parameter;
+    abuf = rb->plugin_get_audio_buffer(&abuf_size);   /* stops the music player */
+    rb->audio_stop();
+    if (!dec_setup(abuf, abuf_size)) {
+        rb->splash(HZ * 3, "not enough memory");
+        return PLUGIN_ERROR;
+    }
+    int first = dec_list_playlist();                  /* the playlist, from its song */
+    if (first < 0) { dec_list_folders(); first = 0; } /* else every song in the folders */
+    user = src_kind != SRC_NONE;
+    if (user) {                                       /* random order, each song once */
+        dec_shuffle(-1, (uint32_t)*rb->current_tick * 2654435761u ^ (uint32_t)n_user);
+        first = 0;
+    }
+    needle_up = 1;
+    load_begin(first, 1);
+    set_song(song_next);                              /* the label of the first record */
+
+    bool motor = true, rpm45 = false;
+    long knob_t0 = -1000;
+    want_motor = 0; want_touch = 0; pend_clicks = 0; pend_gap = SR / 20; snap_vel = 0;
+
+    rb->mixer_set_frequency(SR);
+    /* the playback channel starts muted until the music player fades it in */
+    rb->mixer_channel_set_amplitude(PCM_MIXER_CHAN_PLAYBACK, MIX_AMP_UNITY);
+#ifdef HAVE_ADJUSTABLE_CPU_FREQ
+    rb->cpu_boost(true);
+#endif
+#ifdef HAVE_WHEEL_POSITION
+    rb->wheel_send_events(false);                /* get_more reads the wheel itself */
+#endif
+    rb->mixer_channel_play_data(PCM_MIXER_CHAN_PLAYBACK, &cbs, NULL, 0);
+
+    if (!play_intro()) { stop_all(); return PLUGIN_OK; }
+    show_play_screen();
+    last_frame = now_frame;
+    reveal_t0 = *rb->current_tick;
+    type_t0 = reveal_t0 + TAPE_T;                    /* the title is typed once the tape is down */
+
+    long last_click = 0;
+    while (true) {
+        long btn = rb->button_get_w_tmo(HZ / 50);
+        long now = *rb->current_tick;
+        int dir = 0;
+        switch (btn & ~BUTTON_REPEAT) {
+            case BUTTON_SCROLL_FWD:  dir = 1;  break;
+            case BUTTON_SCROLL_BACK: dir = -1; break;
+            case BUTTON_SELECT:
+                if (!(btn & BUTTON_REPEAT)) motor = !motor;
+                break;
+            case BUTTON_PLAY:
+                if (!(btn & BUTTON_REPEAT)) { rpm45 = !rpm45; knob_t0 = now; }
+                break;
+            case BUTTON_RIGHT:
+            case BUTTON_LEFT:
+                if (btn & BUTTON_REPEAT) break;
+                if (!play_change((btn & ~BUTTON_REPEAT) == BUTTON_RIGHT ? 1 : -1)) { stop_all(); return PLUGIN_OK; }
+                last_click = 0;
+                continue;
+            case BUTTON_MENU:
+                if (btn & BUTTON_REPEAT) break;
+                play_outro();
+                stop_all();
+                return PLUGIN_OK;
+        }
+        if (dir) {
+            long gap = now - last_click;          /* ticks of 10 ms */
+            pend_gap = (int32_t)(gap * (SR / HZ));
+            pend_clicks += dir;
+            want_touch = 1;
+            last_click = now;
+        } else if (want_touch && now - last_click > HZ / 7) {
+            want_touch = 0;                       /* thumb left the wheel */
+        }
+        want_motor = motor ? (rpm45 ? SE_ONE * 135 / 100 : SE_ONE) : 0;
+        int16_t knob = knob_from_to(rpm45 ? 0 : 100, rpm45 ? 100 : 0, now - knob_t0, HZ / 4);
+        if (needle_up && load_poll()) needle_down();        /* the first song was slow */
+        /* the song ran out: the next one, like fwd */
+        if (user && !needle_up && !dec_running && S.at_end && motor && !want_touch && !S.touch
+            && dec_frames > SR && now - song_t0 > HZ) {
+            if (!play_change(1)) { stop_all(); return PLUGIN_OK; }
+            continue;
+        }
+        draw(rpm45, knob);
+        tape_update(now);
+    }
+}
