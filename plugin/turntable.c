@@ -104,6 +104,61 @@ static fb_data screen[GFX_W * GFX_H];   /* what is on the LCD */
 #define REC_Y 9
 #define REC_WH 116
 
+/* Everything is drawn at 176x132 (the nano's screen). On a bigger screen
+   (iPod video / classic / color) a part of that picture is scaled up as it
+   goes to the LCD, keeping its shape; the space left over stays dark. */
+/* The art is plain RGB565. The nano 1G and the Color/Photo use byte-swapped
+   RGB565, so there every pixel goes through blit() and is swapped there. */
+#if LCD_PIXELFORMAT == RGB565SWAPPED
+#define PX(c) ((fb_data)((((c) & 0xff) << 8) | (((c) >> 8) & 0xff)))
+#else
+#define PX(c) (c)
+#endif
+#if LCD_WIDTH == GFX_W && LCD_HEIGHT == GFX_H && LCD_PIXELFORMAT != RGB565SWAPPED
+#define SCALED 0
+#else
+#define SCALED 1
+#if LCD_WIDTH * GFX_H <= LCD_HEIGHT * GFX_W
+#define OUT_W LCD_WIDTH
+#define OUT_H (GFX_H * LCD_WIDTH / GFX_W)
+#else
+#define OUT_H LCD_HEIGHT
+#define OUT_W (GFX_W * LCD_HEIGHT / GFX_H)
+#endif
+#define OUT_X ((LCD_WIDTH - OUT_W) / 2)
+#define OUT_Y ((LCD_HEIGHT - OUT_H) / 2)
+#define STRIP 16
+static uint8_t sx_of[OUT_W], sy_of[OUT_H];   /* screen pixel -> picture pixel */
+static fb_data strip[OUT_W * STRIP];
+
+static void scale_init(void)
+{
+    for (int i = 0; i < OUT_W; i++) sx_of[i] = (uint8_t)(i * GFX_W / OUT_W);
+    for (int i = 0; i < OUT_H; i++) sy_of[i] = (uint8_t)(i * GFX_H / OUT_H);
+}
+
+/* send picture rect (x, y, w, h) to the LCD, scaled */
+static void blit(int x, int y, int w, int h)
+{
+    int dx0 = (x * OUT_W + GFX_W - 1) / GFX_W, dx1 = ((x + w) * OUT_W + GFX_W - 1) / GFX_W;
+    int dy0 = (y * OUT_H + GFX_H - 1) / GFX_H, dy1 = ((y + h) * OUT_H + GFX_H - 1) / GFX_H;
+    if (dx1 > OUT_W) dx1 = OUT_W;
+    if (dy1 > OUT_H) dy1 = OUT_H;
+    int dw = dx1 - dx0;
+    if (dw <= 0 || dy1 <= dy0) return;
+    for (int dy = dy0; dy < dy1; dy += STRIP) {
+        int n = dy1 - dy < STRIP ? dy1 - dy : STRIP;
+        for (int r = 0; r < n; r++) {
+            const fb_data *src = screen + sy_of[dy + r] * GFX_W;
+            fb_data *o = strip + r * dw;
+            for (int c = 0; c < dw; c++) o[c] = PX(src[sx_of[dx0 + c]]);
+        }
+        rb->lcd_bitmap(strip, OUT_X + dx0, OUT_Y + dy, dw, n);
+    }
+    rb->lcd_update_rect(OUT_X + dx0, OUT_Y + dy0, dw, dy1 - dy0);
+}
+#endif
+
 /* record angle follows the audio: 33 rpm = one turn per 1.8 s of song */
 static uint32_t rec_ang;                /* Q16 of a turn, wraps */
 static int32_t last_frame;
@@ -219,8 +274,12 @@ static void put_knob(void)
 
 static void show_full(void)
 {
+#if SCALED
+    blit(0, 0, GFX_W, GFX_H);
+#else
     rb->lcd_bitmap(screen, 0, 0, GFX_W, GFX_H);
     rb->lcd_update();
+#endif
 }
 
 static void stop_all(void)
@@ -309,9 +368,13 @@ static void tape_update(long now)
     if (key == tape_key) return;
     tape_key = key;
     tt_tape(screen, edge, title_cp, title_n, shown, scroll);
+#if SCALED
+    blit(TAPE_BX, TAPE_BY, TAPE_BW, TAPE_BH);
+#else
     rb->lcd_bitmap_part(screen, TAPE_BX, TAPE_BY, STRIDE(SCREEN_MAIN, GFX_W, GFX_H),
                         TAPE_BX, TAPE_BY, TAPE_BW, TAPE_BH);
     rb->lcd_update_rect(TAPE_BX, TAPE_BY, TAPE_BW, TAPE_BH);
+#endif
 }
 
 /* the play screen from the stored background, record at its angle */
@@ -391,22 +454,41 @@ static void draw(bool rpm45, int16_t knob)
     if (rpm45) step = step * 200 / 135;
     rec_ang += (uint32_t)step;
     tt_draw_record(screen, (uint16_t)rec_ang);
+#if SCALED
+    blit(REC_X, REC_Y, REC_WH, REC_WH);
+#else
     rb->lcd_bitmap_part(screen, REC_X, REC_Y, STRIDE(SCREEN_MAIN, GFX_W, GFX_H), REC_X, REC_Y, REC_WH, REC_WH);
     rb->lcd_update_rect(REC_X, REC_Y, REC_WH, REC_WH);
+#endif
     /* knob: nearest stored frame */
     int best = 0;
     for (int i = 1; i < KNOB_N; i++)
         if (ABS(knob_k[i] - knob) < ABS(knob_k[best] - knob)) best = i;
     if (best != knob_shown) {
         knob_shown = best;
+#if SCALED
+        put_knob();
+        blit(KNOB_X, KNOB_Y, KNOB_W, KNOB_H);
+#else
         rb->lcd_bitmap((const fb_data *)knob_px[best], KNOB_X, KNOB_Y, KNOB_W, KNOB_H);
         rb->lcd_update_rect(KNOB_X, KNOB_Y, KNOB_W, KNOB_H);
+#endif
     }
 }
 
 enum plugin_status plugin_start(const void *parameter)
 {
     (void)parameter;
+#if SCALED
+    scale_init();
+    {   /* the space around the picture: dark, like the frame */
+        unsigned bg = rb->lcd_get_background();
+        rb->lcd_set_background(LCD_RGBPACK(20, 17, 14));
+        rb->lcd_clear_display();
+        rb->lcd_update();
+        rb->lcd_set_background(bg);
+    }
+#endif
     abuf = rb->plugin_get_audio_buffer(&abuf_size);   /* stops the music player */
     rb->audio_stop();
     if (!dec_setup(abuf, abuf_size)) {

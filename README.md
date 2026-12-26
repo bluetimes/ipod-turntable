@@ -1,6 +1,6 @@
 # Turntable for iPod nano
 
-A pixel-art record player for the **iPod nano 2nd generation** running [Rockbox](https://www.rockbox.org).
+A pixel-art record player for iPods running [Rockbox](https://www.rockbox.org). Made for the **iPod nano 2nd generation**, with builds for the nano 1G, Color/Photo, Video and Classic.
 It plays your own songs like a vinyl record, and the click wheel scratches it.
 
 <p align="center">
@@ -32,9 +32,19 @@ It plays your own songs like a vinyl record, and the click wheel scratches it.
 
 ## Install
 
-You need an iPod nano 2G that already runs Rockbox. See the [Rockbox manual](https://www.rockbox.org/manual.shtml) for that part.
+You need an iPod that already runs Rockbox. See the [Rockbox manual](https://www.rockbox.org/manual.shtml) for that part.
 
-1. Download `turntable.rock` from [Releases](../../releases).
+1. Download the file for your iPod from [Releases](../../releases):
+
+   | iPod | File |
+   |---|---|
+   | nano 2G | `turntable-nano2g.rock` |
+   | nano 1G | `turntable-ipodnano1g.rock` |
+   | Color / Photo | `turntable-ipodcolor.rock` |
+   | Video (5G / 5.5G) | `turntable-ipodvideo.rock` |
+   | Classic | `turntable-ipod6g.rock` |
+
+   Rename it to `turntable.rock`.
 2. Copy it to `/.rockbox/rocks/apps/` on the iPod.
 3. Optional: copy the three `turntable_beat*.raw` files from [`beats/`](beats) to `/.rockbox/`. They play when the iPod has no songs.
 4. On the iPod: **Plugins → Applications → turntable**.
@@ -46,7 +56,7 @@ You need an iPod nano 2G that already runs Rockbox. See the [Rockbox manual](htt
 1. Set up the Rockbox build environment and get the source ([guide](https://www.rockbox.org/wiki/HowToCompile)).
 2. Copy everything in [`plugin/`](plugin) into `apps/plugins/` of the Rockbox tree.
 3. Add `turntable.c` to `apps/plugins/SOURCES` and `turntable,apps` to `apps/plugins/CATEGORIES`.
-4. Configure for `ipodnano2g` and run `make`. The result is `apps/plugins/turntable.rock`.
+4. Configure for your iPod (`ipodnano2g`, `ipodnano1g`, `ipodcolor`, `ipodvideo` or `ipod6g`) and run `make`. The result is `apps/plugins/turntable.rock`.
 
 It also runs in the Rockbox simulator. There the up and down arrows scratch, left and right change songs, Enter starts and stops, and Space switches 33/45.
 
@@ -78,7 +88,11 @@ Open-source DJ software ([xwax](https://xwax.org), [Mixxx](https://mixxx.org)) w
 
 ## Tested on
 
-An iPod nano 2G with Rockbox, and the Rockbox simulator on Windows. Other iPods are not supported: the graphics are drawn for the nano's 176×132 color screen.
+- **nano 2G:** on a real iPod, and in the Rockbox simulator.
+- **Video and Color/Photo:** in the Rockbox simulator only. The picture is drawn at 176×132 and scaled up to fit the bigger screen.
+- **nano 1G and Classic:** built, not tested yet. They use the same screen code as the Color (nano 1G) and the Video (Classic).
+
+If you try it on one of these, please open an issue and say how it went. iPods with a gray screen (mini, 1G–4G) are not supported.
 
 ## License
 
