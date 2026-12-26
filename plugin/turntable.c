@@ -91,7 +91,9 @@ static void get_more(const void **start, size_t *size)
     *size = sizeof(out_buf[0]);
 }
 
+#if TT_NEW_API
 static const struct mixer_play_cbs cbs = { .get_more = get_more };
+#endif
 
 #define TT_MEMCPY rb->memcpy
 #include "turntable_compose.h"
@@ -519,7 +521,11 @@ enum plugin_status plugin_start(const void *parameter)
 #ifdef HAVE_WHEEL_POSITION
     rb->wheel_send_events(false);                /* get_more reads the wheel itself */
 #endif
+#if TT_NEW_API
     rb->mixer_channel_play_data(PCM_MIXER_CHAN_PLAYBACK, &cbs, NULL, 0);
+#else
+    rb->mixer_channel_play_data(PCM_MIXER_CHAN_PLAYBACK, get_more, NULL, 0);
+#endif
 
     if (!play_intro()) { stop_all(); return PLUGIN_OK; }
     show_play_screen();

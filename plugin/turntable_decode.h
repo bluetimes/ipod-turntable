@@ -13,6 +13,23 @@
 #ifndef TURNTABLE_DECODE_H
 #define TURNTABLE_DECODE_H
 
+/* Rockbox changed a few plugin calls after 4.0 (API 273). TT_NEW_API picks
+   the current ones; without it the plugin builds against 4.0 and 3.15. */
+#ifndef TT_NEW_API
+#if PLUGIN_API_VERSION >= 287
+#define TT_NEW_API 1
+#else
+#define TT_NEW_API 0
+#endif
+#endif
+/* 3.15 (API 237) has no playlist calls for plugins: there the songs come
+   from the music folders only. */
+#if PLUGIN_API_VERSION >= 273
+#define TT_HAS_PLAYLIST 1
+#else
+#define TT_HAS_PLAYLIST 0
+#endif
+
 #define DEC_FILEWIN  (1024 * 1024)          /* compressed file, read in windows */
 #define DEC_DSPN     2048                   /* stereo frames per DSP pass */
 #define DEC_PATHS    (160 * 1024)           /* folder scan: paths */
@@ -41,8 +58,10 @@ static char dec_title[160];
 enum { SRC_NONE, SRC_PLAYLIST, SRC_FOLDER };
 static int src_kind;
 static int n_user;                          /* songs in the list */
+#if TT_HAS_PLAYLIST
 static struct playlist_info *dec_pl;
 static int pl_first;
+#endif
 static char *paths;
 static size_t paths_used;
 static uint32_t *path_off;
@@ -106,7 +125,9 @@ static void dec_seek_complete(void) { }
 static void dec_set_offset(size_t v) { ci.id3->offset = v; }
 static void dec_set_elapsed(unsigned long v) { ci.id3->elapsed = v; }
 static bool dec_loop_track(void) { return false; }
+#if TT_NEW_API
 static void dec_strip_filesize(off_t size) { ci.filesize = size; dec_filesize = (size_t)size; }
+#endif
 static void dec_configure(int setting, intptr_t value) { rb->dsp_configure(ci.dsp, setting, value); }
 
 static long dec_get_command(intptr_t *param)
@@ -135,7 +156,11 @@ static void dec_insert(const void *ch1, const void *ch2, int count)
         dst.remcount = 0;
         dst.p16out = dec_dsp;
         dst.bufcount = DEC_DSPN;
+#if TT_NEW_API
         rb->dsp_process(ci.dsp, &src, &dst, true);
+#else
+        rb->dsp_process(ci.dsp, &src, &dst);
+#endif
         int n = dst.remcount;
         int32_t at = dec_frames;
         if (n > pcm_cap - at) n = pcm_cap - at;
@@ -162,7 +187,9 @@ static void dec_init_ci(void)
     ci.configure = dec_configure;
     ci.get_command = dec_get_command;
     ci.loop_track = dec_loop_track;
+#if TT_NEW_API
     ci.strip_filesize = dec_strip_filesize;
+#endif
     ci.sleep = rb->sleep;
     ci.yield = rb->yield;
     ci.strcpy = rb->strcpy;
@@ -244,7 +271,11 @@ static bool dec_start(const char *path)
     dec_frames = 0;
     dec_fd = rb->open(path, O_RDONLY);
     if (dec_fd < 0) return false;
+#if TT_NEW_API
     dec_filesize = rb->ffilesize(dec_fd);
+#else
+    dec_filesize = rb->filesize(dec_fd);
+#endif
     rb->memset(dec_id3, 0, sizeof(*dec_id3));
     if (!rb->get_metadata(dec_id3, dec_fd, path) || dec_id3->codectype == AFMT_UNKNOWN) {
         rb->close(dec_fd); dec_fd = -1;
@@ -307,6 +338,9 @@ static void dec_scan(char *dir, size_t dlen, int depth)
 /* the list to use and where to start in it; call before the audio buffer is taken */
 static int dec_list_playlist(void)
 {
+#if !TT_HAS_PLAYLIST
+    return -1;
+#else
     int n = rb->playlist_amount();
     if (n <= 0) return -1;
     dec_pl = rb->playlist_get_current();
@@ -315,6 +349,7 @@ static int dec_list_playlist(void)
     n_user = n;
     int cur = rb->playlist_get_display_index() - 1;
     return cur >= 0 && cur < n ? cur : 0;
+#endif
 }
 
 static void dec_list_folders(void)
@@ -353,12 +388,14 @@ static void dec_shuffle(int first, uint32_t seed)
 static bool dec_path(int i, char *out)
 {
     i = dec_order[i];
+#if TT_HAS_PLAYLIST
     if (src_kind == SRC_PLAYLIST) {
         static struct playlist_track_info info;
         if (rb->playlist_get_track_info(dec_pl, (i + pl_first) % n_user, &info) < 0) return false;
         rb->strlcpy(out, info.filename, MAX_PATH);
         return true;
     }
+#endif
     if (src_kind == SRC_FOLDER) {
         rb->strlcpy(out, paths + path_off[i], MAX_PATH);
         return true;

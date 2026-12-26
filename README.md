@@ -34,22 +34,26 @@ It plays your own songs like a vinyl record, and the click wheel scratches it.
 
 You need an iPod that already runs Rockbox. See the [Rockbox manual](https://www.rockbox.org/manual.shtml) for that part.
 
-1. Download the file for your iPod from [Releases](../../releases):
+A plugin only opens on the Rockbox version it was built for. Otherwise you get **"Incompatible version"**. So first check yours: on the iPod, **Settings → System → Rockbox Info**.
 
-   | iPod | File |
-   |---|---|
-   | nano 2G | `turntable-nano2g.rock` |
-   | nano 1G | `turntable-ipodnano1g.rock` |
-   | Color / Photo | `turntable-ipodcolor.rock` |
-   | Video (5G / 5.5G) | `turntable-ipodvideo.rock` |
-   | Classic | `turntable-ipod6g.rock` |
+1. Download the file for your iPod and your Rockbox version from [Releases](../../releases):
+
+   | iPod | Rockbox 4.0 | Rockbox 3.15 | Daily build (Dec 2026 or newer) |
+   |---|---|---|---|
+   | nano 2G | `turntable-nano2g-rockbox4.0.rock` | `turntable-nano2g-rockbox3.15.rock` | `turntable-nano2g.rock` |
+   | nano 1G | `turntable-ipodnano1g-rockbox4.0.rock` | `turntable-ipodnano1g-rockbox3.15.rock` | `turntable-ipodnano1g.rock` |
+   | Color / Photo | `turntable-ipodcolor-rockbox4.0.rock` | `turntable-ipodcolor-rockbox3.15.rock` | `turntable-ipodcolor.rock` |
+   | Video (5G / 5.5G) | `turntable-ipodvideo-rockbox4.0.rock` | `turntable-ipodvideo-rockbox3.15.rock` | `turntable-ipodvideo.rock` |
+   | Classic (all generations) | `turntable-ipod6g-rockbox4.0.rock` | `turntable-ipod6g-rockbox3.15.rock` | `turntable-ipod6g.rock` |
 
    Rename it to `turntable.rock`.
 2. Copy it to `/.rockbox/rocks/apps/` on the iPod.
 3. Optional: copy the three `turntable_beat*.raw` files from [`beats/`](beats) to `/.rockbox/`. They play when the iPod has no songs.
 4. On the iPod: **Plugins → Applications → turntable**.
 
-> The plugin must come from the same Rockbox version as the firmware on your iPod. If it won't open, build it from source against your Rockbox version (below), or install the Rockbox build listed in the release notes.
+On Rockbox 3.15 the plugin can't read the playlist, so it plays every song in the music folders instead.
+
+If you run another daily build and it still says "Incompatible version", build it from source against your own Rockbox tree (below).
 
 ## Build from source
 
@@ -88,11 +92,12 @@ Open-source DJ software ([xwax](https://xwax.org), [Mixxx](https://mixxx.org)) w
 
 ## Tested on
 
-- **nano 2G:** on a real iPod, and in the Rockbox simulator.
-- **Video and Color/Photo:** in the Rockbox simulator only. The picture is drawn at 176×132 and scaled up to fit the bigger screen.
+- **nano 2G, daily build:** on a real iPod, and in the Rockbox simulator.
+- **Video and Color/Photo, daily build:** in the Rockbox simulator only. The picture is drawn at 176×132 and scaled up to fit the bigger screen.
 - **nano 1G and Classic:** built, not tested yet. They use the same screen code as the Color (nano 1G) and the Video (Classic).
+- **Rockbox 4.0 and 3.15 builds:** built for every model, not run anywhere yet.
 
-If you try it on one of these, please open an issue and say how it went. iPods with a gray screen (mini, 1G–4G) are not supported.
+If you try one of the untested builds, please open an issue and say how it went. iPods with a gray screen (mini, 1G–4G) are not supported.
 
 ## License
 
