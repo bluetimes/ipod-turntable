@@ -302,12 +302,40 @@ static bool sys_quit(long btn)
     if (btn & SYS_EVENT) rb->default_event_handler(btn);
     return false;
 }
+/* leaving with a record playing: the music player goes on with the same song
+   from the same second, so the music keeps going in the rest of Rockbox */
+static int hand_song = -1;
+static unsigned long hand_ms;
+static void hand_over(void)
+{
+    int i = dec_order[hand_song];
+#if TT_HAS_PLAYLIST
+    if (src_kind == SRC_PLAYLIST) {                  /* the user's own playlist, unchanged */
+        rb->plugin_release_audio_buffer();           /* the player needs its buffer back */
+        rb->playlist_start((i + pl_first) % n_user, hand_ms, 0);
+        return;
+    }
+#endif
+    if (src_kind != SRC_FOLDER) return;
+    /* songs from the folders: a new playlist in the turntable's order, this song first */
+    if (rb->playlist_create(NULL, NULL) < 0) return;
+    for (int k = 0; k < n_user; k++) {
+        i = dec_order[(hand_song + k) % n_user];
+        if (rb->playlist_insert_track(NULL, paths + path_off[i], PLAYLIST_INSERT_LAST, false, false) < 0) break;
+        if ((k & 31) == 31) rb->yield();
+    }
+    rb->playlist_sync(NULL);
+    rb->plugin_release_audio_buffer();
+    rb->playlist_start(0, hand_ms, 0);
+}
+
 static bool rpm45_now, rpm45_at_start;
 static void cfg_save_45(bool rpm45);
 static enum plugin_status finish(void)
 {
     stop_all();
     if (rpm45_now != rpm45_at_start) cfg_save_45(rpm45_now);
+    if (!pending_sys && hand_song >= 0) hand_over();
     if (pending_sys && rb->default_event_handler(pending_sys) == SYS_USB_CONNECTED)
         return PLUGIN_USB_CONNECTED;
     return PLUGIN_OK;
@@ -653,6 +681,10 @@ enum plugin_status plugin_start(const void *parameter)
                 break;
             case BUTTON_MENU:
                 if (btn & BUTTON_REPEAT) break;
+                if (user && motor && !needle_up) {           /* the music goes on after */
+                    hand_song = song;
+                    hand_ms = (unsigned long)((int64_t)now_frame * 1000 / SR);
+                }
                 play_outro();
                 return finish();
             default:
