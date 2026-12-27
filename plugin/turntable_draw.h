@@ -11,6 +11,21 @@ static inline int32_t tt_cos(uint16_t a) { return sin1024[((a >> 6) + 256) & 102
 /* colour of one record pixel at record angle a16; shine = glint angle or -1 */
 /* the label ramp of the record being drawn (label565[song], or the red one) */
 static const uint16_t *tt_lab;
+/* the song's album cover, ART_N x ART_N RGB565, drawn on the label and turning
+   with it; NULL: the painted label */
+#define ART_N 36
+static const uint16_t *tt_art;
+/* the cover at half-pixel offset dx, dy from the middle of the record */
+static inline uint16_t tt_art_px(int32_t dx, int32_t dy, int32_t ca, int32_t sa)
+{
+    int x = (((dx * ca + dy * sa) / 2 + ART_N / 2 * 16384)) >> 14;
+    int y = (((-dx * sa + dy * ca) / 2 + ART_N / 2 * 16384)) >> 14;
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    if (x > ART_N - 1) x = ART_N - 1;
+    if (y > ART_N - 1) y = ART_N - 1;
+    return tt_art[y * ART_N + x];
+}
 static inline uint16_t tt_rec_color(const struct rec_px *p, uint16_t a16,
                                     int32_t ca, int32_t sa, int32_t shine)
 {
@@ -35,6 +50,7 @@ static inline uint16_t tt_rec_color(const struct rec_px *p, uint16_t a16,
         uint16_t c = tt_lab[p->idx];
         int32_t dx = 2 * (p->pos % GFX_W) + 1 - REC_CX2;   /* half pixels */
         int32_t dy = 2 * (p->pos / GFX_W) + 1 - REC_CY2;
+        if (tt_art) return tt_art_px(dx, dy, ca, sa);
         int32_t u = (dx * ca + dy * sa) / 2;               /* Q14 pixels */
         int32_t v = (-dx * sa + dy * ca) / 2;
         int32_t av = v < 0 ? -v : v;
@@ -43,7 +59,14 @@ static inline uint16_t tt_rec_color(const struct rec_px *p, uint16_t a16,
         if (du * du + (int64_t)v * v < (int64_t)32113 * 16384) c = cream565; /* r < 1.4 */
         return c;
     }
-    if (kind == 3) return tt_lab[p->idx];
+    if (kind == 3) {
+        if (tt_art) {                                      /* the cover's edge, in shade */
+            uint16_t c = tt_art_px(2 * (p->pos % GFX_W) + 1 - REC_CX2,
+                                   2 * (p->pos / GFX_W) + 1 - REC_CY2, ca, sa);
+            return (c >> 1) & 0x7bef;
+        }
+        return tt_lab[p->idx];
+    }
     return p->col;
 }
 

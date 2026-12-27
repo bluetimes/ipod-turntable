@@ -264,6 +264,65 @@ static void dec_title_from(const char *path)
     if (dot) *dot = 0;
 }
 
+/* ---- the album cover for the label ---- */
+#define DEC_ARTWORK (256 * 1024)            /* the picture is decoded in here */
+static uint8_t *dec_artwork;
+static uint16_t art_px[2][ART_N * ART_N];   /* the record that plays, the one coming in */
+static bool art_has[2];
+static int art_cur, art_new;
+
+/* find the song's cover (inside the file, or cover.jpg / .bmp next to it) and
+   shrink it into slot art_new. Read only. The file must be open in dec_fd and
+   its tags in dec_id3; the decoder must not run yet */
+static void dec_art_load(void)
+{
+    art_new = !art_cur;
+    art_has[art_new] = false;
+#if defined(HAVE_ALBUMART) && defined(HAVE_JPEG)
+    static char file[MAX_PATH];
+    struct bitmap bm;
+    const int fmt = FORMAT_NATIVE | FORMAT_RESIZE;
+    int ok = 0;
+    rb->memset(&bm, 0, sizeof(bm));
+    bm.width = bm.height = ART_N;
+    bm.data = dec_artwork;
+    if (dec_id3->has_embedded_albumart && dec_id3->albumart.size > 0) {
+#if TT_NEW_API
+        if ((dec_id3->albumart.type & AA_CLEAR_FLAGS_MASK) == AA_TYPE_JPG) {
+            rb->lseek(dec_fd, dec_id3->albumart.pos, SEEK_SET);
+            ok = rb->clip_jpeg_fd(dec_fd, dec_id3->albumart.type, dec_id3->albumart.size,
+                                  &bm, DEC_ARTWORK, fmt, NULL);
+        }
+#else
+        if (dec_id3->albumart.type == AA_TYPE_JPG) {
+            rb->lseek(dec_fd, dec_id3->albumart.pos, SEEK_SET);
+            ok = rb->read_jpeg_fd(dec_fd, &bm, DEC_ARTWORK, fmt, NULL);
+        }
+#endif
+    }
+    if (ok <= 0 && rb->search_albumart_files(dec_id3, "", file, sizeof(file))) {
+        const char *dot = rb->strrchr(file, '.');
+        bm.width = bm.height = ART_N;
+        bm.data = dec_artwork;
+        if (dot && !rb->strcasecmp(dot, ".bmp"))
+            ok = rb->read_bmp_file(file, &bm, DEC_ARTWORK, fmt, NULL);
+        else
+            ok = rb->read_jpeg_file(file, &bm, DEC_ARTWORK, fmt, NULL);
+    }
+    if (ok <= 0 || bm.width != ART_N || bm.height != ART_N) return;
+    const fb_data *src = (const fb_data *)bm.data;
+    for (int i = 0; i < ART_N * ART_N; i++) {
+        uint16_t c = (uint16_t)src[i];
+#if LCD_PIXELFORMAT == RGB565SWAPPED
+        c = (uint16_t)((c << 8) | (c >> 8));
+#endif
+        art_px[art_new][i] = c;
+    }
+    art_has[art_new] = true;
+#endif
+}
+static const uint16_t *art_of(int slot) { return art_has[slot] ? art_px[slot] : NULL; }
+
 /* start decoding `path` into the song buffer from frame 0 */
 static bool dec_start(const char *path)
 {
@@ -282,6 +341,7 @@ static bool dec_start(const char *path)
         return false;
     }
     dec_title_from(path);
+    dec_art_load();
     dec_init_ci();
     ci.filesize = dec_filesize;
     ci.id3 = dec_id3;
@@ -413,6 +473,7 @@ static bool dec_setup(void *buf, size_t size)
     paths = (char *)p;                     p = DEC_ALIGN(p + DEC_PATHS);
     path_off = (uint32_t *)p;              p = DEC_ALIGN(p + DEC_MAXSONGS * 4);
     dec_id3 = (struct mp3entry *)p;        p = DEC_ALIGN(p + sizeof(struct mp3entry));
+    dec_artwork = p;                       p = DEC_ALIGN(p + DEC_ARTWORK);
     if (p + SR * 4 > end) return false;
     pcm = (int16_t *)p;
     pcm_cap = (int32_t)((end - p) / 2);

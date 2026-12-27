@@ -210,12 +210,13 @@ static void tt_compose(uint16_t *fb, const struct anim_f *F, uint32_t spin24, co
 /* one frame of a song change (change.js). dir: +1 forward, -1 back (mirrored).
    lab0: the leaving record's label, lab1: the arriving one's */
 static void tt_compose_change(uint16_t *fb, const struct change_f *C, int dir, uint32_t spin24,
-                              const uint16_t *lab0, const uint16_t *lab1)
+                              const uint16_t *lab0, const uint16_t *lab1,
+                              const uint16_t *art0, const uint16_t *art1)
 {
     TT_MEMCPY(fb, deck565, GFX_W * GFX_H * 2);
     tt_put_knob(fb);
-    if (C->ox0 != ANIM_NONE) { tt_lab = lab0; tt_record(fb, dir * C->ox0, 0, C->off0, spin24, -1, NULL); }
-    if (C->ox1 != ANIM_NONE) { tt_lab = lab1; tt_record(fb, dir * C->ox1, 0, C->off1, spin24, -1, NULL); }
+    if (C->ox0 != ANIM_NONE) { tt_lab = lab0; tt_art = art0; tt_record(fb, dir * C->ox0, 0, C->off0, spin24, -1, NULL); }
+    if (C->ox1 != ANIM_NONE) { tt_lab = lab1; tt_art = art1; tt_record(fb, dir * C->ox1, 0, C->off1, spin24, -1, NULL); }
     tt_arm(fb, ARM_PLAY_UX, ARM_PLAY_UY, C->aoff);
 }
 
