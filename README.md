@@ -27,7 +27,7 @@ It plays your own songs like a vinyl record, and the click wheel scratches it.
 | Click wheel | Scratch (the record follows your thumb) |
 | Center | Start / stop the motor |
 | Play | Switch 33 / 45 |
-| Forward / Back | Next / previous song |
+| Forward / Back | Next / previous song. Hold to turn the volume up / down |
 | Menu | Lift the needle and put the record away. Press twice to quit at once |
 
 ## Install

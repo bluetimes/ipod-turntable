@@ -10,7 +10,7 @@
  *   wheel        scratch (the record follows your thumb)
  *   select       start / stop the motor
  *   play         33 / 45
- *   fwd / back   next / previous song (the record is swapped)
+ *   fwd / back   next / previous song (the record is swapped); hold: volume
  *   menu         lift the needle, sleeve the record, quit (twice: at once)
  *
  * License: GPL-2.0-or-later (same as Rockbox).
@@ -268,10 +268,7 @@ static void needle_down(void)
 /* the knob as it is now, into a composed frame */
 static void put_knob(void)
 {
-    if (knob_shown < 0) return;
-    for (int y = 0; y < KNOB_H; y++)
-        for (int x = 0; x < KNOB_W; x++)
-            screen[(KNOB_Y + y) * GFX_W + KNOB_X + x] = knob_px[knob_shown][y * KNOB_W + x];
+    tt_put_knob(screen);
 }
 
 static void show_full(void)
@@ -352,7 +349,6 @@ static void play_outro(void)
         if (f == shown) continue;
         shown = f;
         tt_compose(screen, &outro_f[f], a0 + outro_spin[f], NULL);
-        put_knob();                                    /* the knob stays where it is */
         tt_dim(screen, outro_f[f].dim);
         show_full();
     }
@@ -420,7 +416,6 @@ static bool play_change(int dir)
         uint32_t spin = spin0 + (uint32_t)(((int64_t)f * REV24_Q8 + 128) >> 8);
         tt_compose_change(screen, &change_f[f], dir, spin, lab0, lab1);
         tt_tape(screen, TAPE_BX, title_cp, title_n, tt_wipe_at(title_n, f), 0);
-        put_knob();
         tt_dim(screen, change_f[f].dim);
         show_full();
         rec_ang = (spin + 128) >> 8;
@@ -431,6 +426,23 @@ static bool play_change(int dir)
     type_t0 = *rb->current_tick;
     tape_update(type_t0);
     return true;
+}
+
+/* hold fwd / back: the volume, one step at a time (kept, like the volume
+   buttons of the music player) */
+#if PLUGIN_API_VERSION >= 273
+#define TT_VOLUME rb->global_status->volume
+#else
+#define TT_VOLUME rb->global_settings->volume
+#endif
+static void volume_step(int d)
+{
+    int v = TT_VOLUME + d;
+    int lo = rb->sound_min(SOUND_VOLUME), hi = rb->sound_max(SOUND_VOLUME);
+    if (v < lo) v = lo;
+    if (v > hi) v = hi;
+    TT_VOLUME = v;
+    rb->sound_set(SOUND_VOLUME, v);
 }
 
 static int16_t knob_from_to(int16_t from, int16_t to, long t, long dur)
@@ -468,6 +480,7 @@ static void draw(bool rpm45, int16_t knob)
         if (ABS(knob_k[i] - knob) < ABS(knob_k[best] - knob)) best = i;
     if (best != knob_shown) {
         knob_shown = best;
+        tt_knob_px = knob_px[best];
 #if SCALED
         put_knob();
         blit(KNOB_X, KNOB_Y, KNOB_W, KNOB_H);
@@ -534,10 +547,33 @@ enum plugin_status plugin_start(const void *parameter)
     type_t0 = reveal_t0 + TAPE_T;                    /* the title is typed once the tape is down */
 
     long last_click = 0;
+    bool vol_held = false;
     while (true) {
         long btn = rb->button_get_w_tmo(HZ / 50);
         long now = *rb->current_tick;
         int dir = 0;
+        {   /* fwd / back: a short press changes the song (on release), holding
+               it changes the volume */
+            long b = btn & ~(BUTTON_REPEAT | BUTTON_REL);
+            if (b == BUTTON_RIGHT || b == BUTTON_LEFT) {
+                int d = b == BUTTON_RIGHT ? 1 : -1;
+                if (btn & BUTTON_REL) {
+                    bool held = vol_held;
+                    vol_held = false;
+                    if (!held) {
+                        if (!play_change(d)) { stop_all(); return PLUGIN_OK; }
+                        last_click = 0;
+                        continue;
+                    }
+                } else if (btn & BUTTON_REPEAT) {
+                    vol_held = true;
+                    volume_step(d);
+                } else {
+                    vol_held = false;
+                }
+                btn = BUTTON_NONE;
+            }
+        }
         switch (btn & ~BUTTON_REPEAT) {
             case BUTTON_SCROLL_FWD:  dir = 1;  break;
             case BUTTON_SCROLL_BACK: dir = -1; break;
@@ -547,12 +583,6 @@ enum plugin_status plugin_start(const void *parameter)
             case BUTTON_PLAY:
                 if (!(btn & BUTTON_REPEAT)) { rpm45 = !rpm45; knob_t0 = now; }
                 break;
-            case BUTTON_RIGHT:
-            case BUTTON_LEFT:
-                if (btn & BUTTON_REPEAT) break;
-                if (!play_change((btn & ~BUTTON_REPEAT) == BUTTON_RIGHT ? 1 : -1)) { stop_all(); return PLUGIN_OK; }
-                last_click = 0;
-                continue;
             case BUTTON_MENU:
                 if (btn & BUTTON_REPEAT) break;
                 play_outro();

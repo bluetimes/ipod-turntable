@@ -168,11 +168,23 @@ static void tt_record(uint16_t *fb, int rox, int roy, int sh, uint32_t spin24, i
     }
 }
 
+/* the speed knob as it is now (NULL: the one in the deck). It sits on the deck,
+   so it goes under the record, the arm and the sleeve */
+static const uint16_t *tt_knob_px;
+static void tt_put_knob(uint16_t *fb)
+{
+    if (!tt_knob_px) return;
+    for (int y = 0; y < KNOB_H; y++)
+        for (int x = 0; x < KNOB_W; x++)
+            fb[(KNOB_Y + y) * GFX_W + KNOB_X + x] = tt_knob_px[y * KNOB_W + x];
+}
+
 /* one frame. spin24: record angle (2^24 = one turn). dust: one flag per speck
    (1 = still on the record), or NULL for a clean record */
 static void tt_compose(uint16_t *fb, const struct anim_f *F, uint32_t spin24, const uint8_t *dust)
 {
     TT_MEMCPY(fb, deck565, GFX_W * GFX_H * 2);
+    tt_put_knob(fb);
     if (F->sx != ANIM_NONE) {                         /* sleeve shadow */
         for (int y = F->sy + 4; y < F->sy + 4 + SLEEVE_N; y++) {
             if (y < 0 || y >= GFX_H) continue;
@@ -201,6 +213,7 @@ static void tt_compose_change(uint16_t *fb, const struct change_f *C, int dir, u
                               const uint16_t *lab0, const uint16_t *lab1)
 {
     TT_MEMCPY(fb, deck565, GFX_W * GFX_H * 2);
+    tt_put_knob(fb);
     if (C->ox0 != ANIM_NONE) { tt_lab = lab0; tt_record(fb, dir * C->ox0, 0, C->off0, spin24, -1, NULL); }
     if (C->ox1 != ANIM_NONE) { tt_lab = lab1; tt_record(fb, dir * C->ox1, 0, C->off1, spin24, -1, NULL); }
     tt_arm(fb, ARM_PLAY_UX, ARM_PLAY_UY, C->aoff);
