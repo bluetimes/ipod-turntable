@@ -362,8 +362,12 @@ static enum plugin_status finish(void)
     stop_all();
     if (rpm45_now != rpm45_at_start) cfg_save_45(rpm45_now);
     if (!pending_sys && hand_song >= 0) hand_over();
-    if (pending_sys && rb->default_event_handler(pending_sys) == SYS_USB_CONNECTED)
-        return PLUGIN_USB_CONNECTED;
+    if (pending_sys) {
+        /* after USB, Rockbox loads the playlist again and needs the memory */
+        rb->plugin_release_audio_buffer();
+        if (rb->default_event_handler(pending_sys) == SYS_USB_CONNECTED)
+            return PLUGIN_USB_CONNECTED;
+    }
     return PLUGIN_OK;
 }
 

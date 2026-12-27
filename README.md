@@ -12,6 +12,7 @@ It plays your own songs like a vinyl record, and the click wheel scratches it.
 - **Your songs, on vinyl.** It plays the current playlist, or every song in your music folders, decoded on the iPod itself. Each song plays to the end.
 - **Real scratching.** The record follows your thumb on the wheel, forwards and backwards. Rest your thumb and the record stops, like a hand on the vinyl. Lift it and the motor brings the speed back.
 - **33 and 45 RPM.**
+- **Album covers.** The song's cover turns on the record's label. It is read from the file (JPEG) or from a `cover.jpg` next to it. Songs with no cover get a painted label.
 - **Random order.** Songs come in a shuffled order, and each song plays once before any repeats.
 - **Animated deck.** The record slides out of its sleeve, gets dusted with a brush, and the tonearm drops. Changing songs swaps the record. Song titles are typed onto masking tape (Hebrew and English both read the right way).
 
@@ -25,7 +26,7 @@ It plays your own songs like a vinyl record, and the click wheel scratches it.
 | Button | Action |
 |---|---|
 | Click wheel | Scratch (the record follows your thumb) |
-| Center | Start / stop the motor |
+| Center | Start / stop the motor. Hold to spin the record back and start the song over |
 | Play | Switch 33 / 45. The turntable remembers it for next time |
 | Forward / Back | Next / previous song. Hold to turn the volume up / down |
 | Menu | Lift the needle and put the record away. Press twice to quit at once. The song keeps playing in the Rockbox player, from the same second |
