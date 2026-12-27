@@ -302,14 +302,35 @@ static bool sys_quit(long btn)
     if (btn & SYS_EVENT) rb->default_event_handler(btn);
     return false;
 }
+static bool rpm45_now, rpm45_at_start;
+static void cfg_save_45(bool rpm45);
 static enum plugin_status finish(void)
 {
     stop_all();
+    if (rpm45_now != rpm45_at_start) cfg_save_45(rpm45_now);
     if (pending_sys && rb->default_event_handler(pending_sys) == SYS_USB_CONNECTED)
         return PLUGIN_USB_CONNECTED;
     return PLUGIN_OK;
 }
 
+/* the plugin's own file: only the 33 / 45 switch is kept between runs */
+#define CFG_FILE PLUGIN_APPS_DATA_DIR "/turntable.cfg"
+static bool cfg_load_45(void)
+{
+    char c = 0;
+    int fd = rb->open(CFG_FILE, O_RDONLY);
+    if (fd < 0) return false;
+    bool ok = rb->read(fd, &c, 1) == 1;
+    rb->close(fd);
+    return ok && c == '4';
+}
+static void cfg_save_45(bool rpm45)
+{
+    int fd = rb->open(CFG_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd < 0) return;
+    rb->write(fd, rpm45 ? "45\n" : "33\n", 3);
+    rb->close(fd);
+}
 static uint32_t intro_spin_at(int f)
 {
     if (f < SPIN_N) return intro_spin[f];
@@ -562,7 +583,7 @@ enum plugin_status plugin_start(const void *parameter)
     load_begin(first, 1);
     set_song(song_next);                              /* the label of the first record */
 
-    bool motor = true, rpm45 = false;
+    bool motor = true, rpm45 = rpm45_at_start;
     long knob_t0 = -1000;
     want_motor = 0; want_touch = 0; pend_clicks = 0; pend_gap = SR / 20; snap_vel = 0;
 
@@ -581,6 +602,11 @@ enum plugin_status plugin_start(const void *parameter)
     rb->mixer_channel_play_data(PCM_MIXER_CHAN_PLAYBACK, get_more, NULL, 0);
 #endif
 
+    rpm45_at_start = rpm45_now = cfg_load_45();
+    if (rpm45_at_start) {                             /* the knob starts at 45 */
+        for (int i = 0; i < KNOB_N; i++)
+            if (knob_k[i] == 100) { knob_shown = i; tt_knob_px = knob_px[i]; }
+    }
     if (!play_intro()) return finish();
     show_play_screen();
     last_frame = now_frame;
@@ -623,7 +649,7 @@ enum plugin_status plugin_start(const void *parameter)
                 if (!(btn & BUTTON_REPEAT)) motor = !motor;
                 break;
             case BUTTON_PLAY:
-                if (!(btn & BUTTON_REPEAT)) { rpm45 = !rpm45; knob_t0 = now; }
+                if (!(btn & BUTTON_REPEAT)) { rpm45 = !rpm45; rpm45_now = rpm45; knob_t0 = now; }
                 break;
             case BUTTON_MENU:
                 if (btn & BUTTON_REPEAT) break;
