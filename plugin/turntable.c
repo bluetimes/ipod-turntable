@@ -293,6 +293,23 @@ static void stop_all(void)
 #endif
 }
 
+/* USB plugged in, or Rockbox shutting down (battery empty): the plugin quits,
+   and Rockbox gets the event once the sound and the decoder are stopped */
+static long pending_sys = 0;
+static bool sys_quit(long btn)
+{
+    if (btn == SYS_USB_CONNECTED || btn == SYS_POWEROFF) { pending_sys = btn; return true; }
+    if (btn & SYS_EVENT) rb->default_event_handler(btn);
+    return false;
+}
+static enum plugin_status finish(void)
+{
+    stop_all();
+    if (pending_sys && rb->default_event_handler(pending_sys) == SYS_USB_CONNECTED)
+        return PLUGIN_USB_CONNECTED;
+    return PLUGIN_OK;
+}
+
 static uint32_t intro_spin_at(int f)
 {
     if (f < SPIN_N) return intro_spin[f];
@@ -311,7 +328,7 @@ static bool play_intro(void)
     bool started = false;
     while (shown < last) {
         long btn = rb->button_get_w_tmo(1);
-        if ((btn & ~BUTTON_REPEAT) == BUTTON_MENU) return false;
+        if ((btn & ~BUTTON_REPEAT) == BUTTON_MENU || sys_quit(btn)) return false;
         int f = (int)((*rb->current_tick - t0) * FPS / HZ);
         if (f > last) f = last;
         if (f == shown) continue;
@@ -344,6 +361,7 @@ static void play_outro(void)
     while (shown < OUTRO_N - 1) {
         long btn = rb->button_get_w_tmo(1);
         if ((btn & ~BUTTON_REPEAT) == BUTTON_MENU && shown > 2) return;
+        if (sys_quit(btn)) return;
         int f = (int)((*rb->current_tick - t0) * FPS / HZ);
         if (f > OUTRO_N - 1) f = OUTRO_N - 1;
         if (f == shown) continue;
@@ -419,7 +437,7 @@ static bool play_change(int dir)
     bool loading = false, ready = false;
     while (shown < CHANGE_N - 1) {
         long btn = rb->button_get_w_tmo(1);
-        if ((btn & ~BUTTON_REPEAT) == BUTTON_MENU) return false;
+        if ((btn & ~BUTTON_REPEAT) == BUTTON_MENU || sys_quit(btn)) return false;
         long now = *rb->current_tick;
         int f = (int)((now - t0) * FPS / HZ);
         if (!loading && f >= CHANGE_LIFT_END) { loading = true; load_begin(to, dir); }
@@ -563,7 +581,7 @@ enum plugin_status plugin_start(const void *parameter)
     rb->mixer_channel_play_data(PCM_MIXER_CHAN_PLAYBACK, get_more, NULL, 0);
 #endif
 
-    if (!play_intro()) { stop_all(); return PLUGIN_OK; }
+    if (!play_intro()) return finish();
     show_play_screen();
     last_frame = now_frame;
     reveal_t0 = *rb->current_tick;
@@ -571,6 +589,7 @@ enum plugin_status plugin_start(const void *parameter)
 
     long last_click = 0;
     bool vol_held = false;
+    long awake_t = 0;
     while (true) {
         long btn = rb->button_get_w_tmo(HZ / 50);
         long now = *rb->current_tick;
@@ -584,7 +603,7 @@ enum plugin_status plugin_start(const void *parameter)
                     bool held = vol_held;
                     vol_held = false;
                     if (!held) {
-                        if (!play_change(d)) { stop_all(); return PLUGIN_OK; }
+                        if (!play_change(d)) return finish();
                         last_click = 0;
                         continue;
                     }
@@ -609,8 +628,10 @@ enum plugin_status plugin_start(const void *parameter)
             case BUTTON_MENU:
                 if (btn & BUTTON_REPEAT) break;
                 play_outro();
-                stop_all();
-                return PLUGIN_OK;
+                return finish();
+            default:
+                if (sys_quit(btn)) return finish();
+                break;
         }
         if (dir) {
             long gap = now - last_click;          /* ticks of 10 ms */
@@ -627,10 +648,16 @@ enum plugin_status plugin_start(const void *parameter)
         /* the song ran out: the next one, like fwd */
         if (user && !needle_up && !dec_running && S.at_end && motor && !want_touch && !S.touch
             && dec_frames > SR && now - song_t0 > HZ) {
-            if (!play_change(1)) { stop_all(); return PLUGIN_OK; }
+            if (!play_change(1)) return finish();
             continue;
         }
         draw(rpm45, knob);
         tape_update(now);
+        /* the music player is stopped, so Rockbox counts the time to its idle
+           power-off from the last key. While a record plays, keep it awake. */
+        if (motor && !needle_up && now - awake_t > HZ * 5) {
+            rb->reset_poweroff_timer();
+            awake_t = now;
+        }
     }
 }
