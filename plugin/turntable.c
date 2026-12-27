@@ -354,9 +354,27 @@ static void play_outro(void)
     }
 }
 
+/* after a volume change the tape shows it for a moment, then the title again */
+static long vol_until = -1;
+static uint32_t vol_cp[24];
+static int vol_n, vol_key;
+
 /* play screen: the tape (laid down, then the title typed) when something changed */
 static void tape_update(long now)
 {
+    if (vol_until >= 0 && now < vol_until && now - reveal_t0 >= TAPE_T) {
+        if (vol_key == tape_key) return;
+        tape_key = vol_key;
+        tt_tape(screen, TAPE_BX, vol_cp, vol_n, vol_n, 0);
+#if SCALED
+        blit(TAPE_BX, TAPE_BY, TAPE_BW, TAPE_BH);
+#else
+        rb->lcd_bitmap_part(screen, TAPE_BX, TAPE_BY, STRIDE(SCREEN_MAIN, GFX_W, GFX_H),
+                            TAPE_BX, TAPE_BY, TAPE_BW, TAPE_BH);
+        rb->lcd_update_rect(TAPE_BX, TAPE_BY, TAPE_BW, TAPE_BH);
+#endif
+        return;
+    }
     int edge = TAPE_BX;
     if (now - reveal_t0 < TAPE_T)
         edge = TAPE_BX + TAPE_BW - (int)(TAPE_BW * (now - reveal_t0) / TAPE_T);
@@ -443,6 +461,11 @@ static void volume_step(int d)
     if (v > hi) v = hi;
     TT_VOLUME = v;
     rb->sound_set(SOUND_VOLUME, v);
+    char t[24];
+    rb->snprintf(t, sizeof t, "VOL %d DB", v);
+    vol_n = tt_utf8(t, vol_cp, 24);
+    vol_key = -1000 - (v + 500);                 /* never a title key (those are >= 0) */
+    vol_until = *rb->current_tick + HZ * 3 / 2;
 }
 
 static int16_t knob_from_to(int16_t from, int16_t to, long t, long dur)
